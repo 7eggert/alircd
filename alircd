@@ -1,0 +1,373 @@
+#!/usr/bin/perl
+use open qw(:std :encoding(UTF-8));
+use utf8;
+use warnings;
+use strict;
+
+use POSIX qw(:termios_h);
+use Fcntl qw(O_RDWR O_NOCTTY);
+use IO::Socket;
+use IO::Select;
+use File::Path qw(make_path);
+use Getopt::Long qw(:config bundling);
+
+#use Data::Dumper;
+
+
+$::LEARN=0;
+$::SERIAL="/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A5069RR4-if00-port0";
+$::SOCKET="/var/run/lirc/lircd";
+#$::SOCKET="/tmp/alircd";
+$::TCPLISTEN = "0.0.0.0:8765";
+$::UMASK=0111;
+$::SOCKUSER = -1;
+$::SOCKGID = -1;
+
+sub help()
+{
+        print <<EOF;
+$0 [options] [source] ...
+-where-
+source is either a URL or json:filename.json (previously generated)
+
+file_prefix: Name of the file to be merged
+             (an extension is automatically removed)
+
+Options:
+  -h --help       This text
+  -u --unix       Set UNIX socket path
+                  ($::SOCKET)
+     --sockuser   owner of the socket
+     --sockgroup  owner group of the socket
+  -U --nounix     disable UNIX socket
+  -t --tcp        Set TCP socket
+                  ($::TCPLISTEN)
+  -T --notcp      disable TCP socket
+  -L --learn      learn mode: output
+                  will go to STDOUT, too;
+                  new keys will print data
+  -m --umask      set umask of socket
+                  three octal digity
+                  default 111
+EOF
+}
+
+sub setUmask($$) {
+	my ($m, $o) = @_;
+	if($o !~ /^[0-7]{3}$/) {
+		return("Umask must be three octal digits");
+	}
+	$::UMASK=oct($_[1]);
+}
+
+sub pw_uid($$) {
+	my ($m, $n) = @_;
+	if ($n =~/^-?\d+$/) {
+		$::SOCKUSER = 1 * $n;
+	} ellse {
+		my $uid = getpwnam($n);
+		if (defined $uid) {
+			$::SOCKUSER = $uid;
+			return;
+		}
+	}
+	die("can't look up $n");
+}
+
+sub pw_gid($$) {
+	my ($m, $n) = @_;
+	if ($n =~/^-?\d+$/) {
+		$::SOCKGID = 1 * $n
+	} else {
+		my $gid = getgrnam($n);
+		if (defined $gid) {
+			$::SOCKGID = $gid;
+			return;
+		}
+	}
+	die("can't look up $n");
+}
+
+GetOptions(
+        "h|help"     => \&help,
+        "u|unix=s"   => \$::SOCKET,
+        "sockuser=s" => \&pw_uid,
+        "sockgroup=s"=> \&pw_gid,
+        "U|nounix"   => sub{$::SOCKET = undef;},
+        "t|tcp=s"    => \$::TCPLISTEN,
+        "T|notcp"    => sub{$::TCPLISTEN= undef;},
+        "L|learn"    => \$::LEARN,
+        "m|umask=s"  => \&setUmask,
+) || die;
+
+my $serial;
+if (!sysopen($serial, $::SERIAL, O_RDWR | O_NOCTTY)) {
+    die "Cannot open serial port: $!";
+}
+my $t = POSIX::Termios->new;
+$t->getattr(fileno($serial));
+$t->setispeed(115200);
+$t->setospeed(115200);
+$t->setattr(fileno($serial), TCSANOW);
+
+my ($socket, $tcp);
+if (defined $::SOCKET) {
+	$::SOCKET =~ /(^.*\/)/;
+	make_path($1);
+	unlink($::SOCKET);
+	my $oldumask = umask($::UMASK);
+	$socket = IO::Socket->new(
+		Domain => AF_UNIX,
+		Blocking => 0,
+		Listen => 5,
+		Timeout => 5,
+		Local => $::SOCKET);
+	if(!defined $socket) {
+		die "Can't open UNIX socket '$::SOCKET': $@";
+		#die "Can't open UNIX socket '$::SOCKET': $IO::Socket::errstr";
+	}
+	umask($oldumask);
+	
+	chown($::SOCKUSER, $::SOCKGID, $::SOCKET) || die "can't set user / group of $::SOCKET";
+}
+if (defined $::TCPLISTEN) {
+	$::TCPLISTEN =~ /^(.*):(\d+)$/ || die "can't parse as host:port: $::TCPLISTEN";
+	$tcp = IO::Socket->new(
+		Domain => AF_INET,
+		Proto => 'tcp',
+		LocalHost => $1,
+		LocalPort => $2,
+		ReusePort => 1,
+		Blocking => 0,
+		Listen => 5);
+	if(!defined $tcp) {
+		die "Can't open TCP socket '$::TCPLISTEN': $@";
+		#die "Can't open TCP socket '$::TCPLISTEN': $IO::Socket::errstr";
+}	}
+
+my @clients = ();
+# we need to ignore SIGPIPE so we can remove clients on failed write
+$SIG{PIPE} = 'IGNORE';
+
+my %PulseDistanceRemotes = (
+	13 => [[ 500, 2400, 500, 1000, 1000, 500, "d-Box" ]],
+	14 => [[ 500, 2400, 500, 1000, 1000, 500, "d-Box_2" ]],
+	12 => [[ 500, 2400, 500, 1000, 1000, 500, "d-Box_3" ]],
+	42 => [[8900, 4400, 550, 1650,  550, 550, "Aiwa"  ]],
+);
+
+my %RemoteKeys = (
+	Sony => {
+		17 => {
+			name => "Sony_CD_PLAYER",
+			 0 => "1",
+			 1 => "2",
+			 2 => "3",
+			 3 => "4",
+			 4 => "5",
+			 5 => "6",
+			 6 => "7",
+			 7 => "8",
+			 8 => "9",
+			32 => "10",
+			39 => ">10",
+			 
+			29 => "Continue",
+			31 => "PGM",
+			44 => "Repeat",
+			48 => "Previous",
+			49 => "Next",
+			50 => "Play",
+			51 => "Rewind",
+			52 => "Forward",
+			53 => "Shuffle",
+			56 => "Stop",
+			57 => "Pause",
+			95 => "Fader",
+		}
+	},
+	PulseDistance => {
+		"Aiwa" => {
+			"name" => "RC-BAR02",
+			#  foo        => [ "replacement_name", "button_cmd" ]
+			"2E917F0C079" => "Sleep",
+			"3B04FF0C079" => "Mono",
+			"2E51BF0C079" => "Clock",
+			"3F807F0C079" => "1",
+			"3F40BF0C079" => "2",
+			"3F00FF0C079" => "3",
+			"3EC13F0C079" => "4",
+			"3E817F0C079" => "5",
+			"3E41BF0C079" => "6",
+			"3E01FF0C079" => "7",
+			"3DC23F0C079" => "8",
+			"3D827F0C079" => "9",
+			"3D42BF0C079" => "0",
+			"3F807F0E078" => "Tape",
+			"3F00FF0E078" => "Tuner",
+			"3E41BF0E078" => "Phono",
+			"3EC13F0E078" => "CD",
+			"3E01FF0E078" => "Aux",
+			"3DC23F0E078" => "Video_1",
+			"3E817F0E078" => "Video_2",
+			"3C837F0E078" => "Video_3",
+			"2DD23F0E078" => "DSP",
+			"2D12FF0E078" => "GEQ",
+			"3A45BF0E078" => "T-Bass",
+			"38C73F0E078" => "BBE",
+			"3BC43F0C079" => "Down",
+			"3C03FF0C079" => "Up",
+			"2F10FF0C079" => "Set",
+			"3FC03F0E078" => "Power",
+			"3B847F0E078" => "Volume_Up",
+			"3B44BF0E078" => "Volume_Down",
+		},
+		"d-Box" => {
+			name => "d-Box",
+			"1809" => "Power_8_Up",
+			"1821" => "Home",
+			"1828" => "d-Box",
+			"1803" => "2",
+			"1805" => "4_6",
+			"1806" => "5",
+			"180A" => "9",
+			"1824" => "Blue",
+			"1818" => "Volume_Down",
+			"1830" => "Left",
+		},
+		"d-Box_2" => {
+			name => "d-Box_2",
+			"3002" => ["d-Box", "1"],
+			"3004" => ["d-Box", "3"],
+			"3008" => ["d-Box", "7"],
+			"3001" => ["d-Box", "0"],
+			"3010" => ["d-Box", "Down"],
+		},
+		"d-Box_3" => {
+			"C1A" => ["d-Box", "Red"],
+			"61E" => ["d-Box", "Green"],
+			"61B" => ["d-Box", "Yellow"],
+			"C0D" => ["d-Box", "Volume_Up"],
+			"C19" => ["d-Box", "Mute_Right"],
+			"C43" => ["d-Box", "?"],
+		},
+	},
+);
+
+
+sub findRemote($$$$$$$)
+{
+	my $bits = shift(@_);
+	my $t = [@_];
+	# $hMark, $hSpace, $Mark1, $Space1, $Mark0, $Space0
+	my $remotes = $PulseDistanceRemotes{$bits};
+	return if !defined $remotes;
+	my $nremotes = 1*@{$remotes};
+	for (my $i = 0; $i < $nremotes; ++$i) {
+		for (my $j=0; $j<6; ++$j) {
+			my $r = $t->[$j]/$remotes->[$i][$j];
+			if ($r > 1.1 || $r < 0.9) {
+				goto next_i;
+			}
+		}
+		return($remotes->[$i][6]);
+		#rint(Data::Dumper->Dump([$remotes->[$i], $t], [qw(@remote_i @t)]));
+		#print("\n");
+		next_i:
+	}
+	return undef;
+}
+
+
+my $lastl;
+my ($prot, $protn, $addr, $cmd, $bits, $hMark, $hSpace, $Mark1, $Space1, $Mark0, $Space0, $rep, $name, $data);
+my $supported_protocols = <$serial>;
+
+my $writeline = undef;
+
+
+sub alirc_in($)
+{
+	my $l = shift;
+	if ($l =~ /^REPEAT rep=(\d+)/) {
+		$rep = $1;
+		$writeline = sprintf("%s %2.2d %s %s\n", $data, $rep, $cmd, $name)
+		if defined $data && defined $cmd && defined $name;
+		return;
+
+	} elsif ($l =~ /^Protocol=(PulseDistance) \((\d+)\) bits=(\d+) data=0x([0-9A-F]+) hMark=(\d+) hSpace=(\d+) 1Mark=(\d+) 1Space=(\d+) 0Mark=(\d+) 0Space=(\d+) rep=(\d+)$/) {
+		  ($prot, $protn, $addr, $cmd, $bits, $hMark, $hSpace, $Mark1, $Space1, $Mark0, $Space0, $rep)
+		= ($1,    $2,     undef, $4,   $3,    $5,     $6,      $7,     $8,      $9,     $10,     $11);
+
+		$addr = findRemote($bits, $hMark, $hSpace, $Mark1, $Space1, $Mark0, $Space0);
+		
+		print STDERR ("(prot=$prot, protn=$protn, cmd=$cmd, bits=$bits, hMark=$hMark, hSpace=$hSpace, 1Mark=$Mark1, 1Space=$Space1, 0Mark=$Mark0, 0Space=$Space0, rep=$rep)\n")
+		if (!defined $addr) && $::LEARN;
+		
+	} elsif ($l =~ /^Protocol=(.*?) \((\d+)\) Address=0x([0-9A-F]+) Command=0x([0-9A-F]+) rep=(\d+)/) {
+		  ($prot, $protn, $addr,   $cmd,    $bits, $hMark, $hSpace, $Mark1, $Space1, $Mark0, $Space0, $rep)
+		= ($1,    $2,     hex($3), hex($4), undef, undef,  undef,   undef,  undef,   undef,  undef,   $5);
+	}
+	return if !$prot;
+	return if !$addr;
+	
+	my $t = $RemoteKeys{$prot};
+	if (defined $t) {
+		$t = $t->{$addr};
+	}
+
+	if ((defined $t) && (defined $t->{$cmd})) {
+		$name = $t->{name};
+		$data = "0" x (16-length($cmd)).$cmd;
+		$cmd = $t->{$cmd};
+		if (ref $cmd) {
+			($name, $cmd) = @$cmd;
+		}
+	} else {
+		print STDERR ("Protocol=$prot, Address=$addr, Command=$cmd, rep=$rep\n")
+		if $::LEARN;
+		return;
+	}
+
+	$writeline = sprintf("%s %2.2d %s %s\n", $data, $rep, $cmd, $name);
+}
+
+
+my $select_in = IO::Select->new();
+$select_in->add($serial);
+$select_in->add($socket) if $socket;
+$select_in->add($tcp) if $tcp;
+my $select_out = IO::Select->new();
+$select_out->add(*STDOUT) if $::LEARN;
+
+while(1) {
+	my ($readable, $writable, $exceptions);
+	if	(defined $writeline) {
+		($readable, $writable, $exceptions) = IO::Select->select($select_in, $select_out, $select_out);
+	} else {
+		($readable, $writable, $exceptions) = IO::Select->select($select_in, undef, $select_out)
+	}
+
+	if (defined $writeline) {
+		for my $fh (@$writable) {
+			if (!print $fh $writeline) {
+				$select_out->remove($fh);
+				close($fh);
+			};
+		}
+		$writeline = undef;
+	}
+		
+	for my $fh (@$readable) {
+		if ($fh == $serial) {
+			alirc_in(<$fh>);
+		} elsif ($fh == $socket
+		|| $fh == $tcp) {
+			my $client = $fh->accept();
+			$select_out->add($client);
+		} else {
+			print($fh, $socket, "\n");
+		}
+	}
+}	
+
