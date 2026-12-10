@@ -48,6 +48,9 @@ Options:
                   (@::UNIX)
      --sockuser   owner of the socket
      --sockgroup  owner group of the socket
+  -m --umask      set umask of socket
+                  three octal digits
+                  default 111
   -U --nounix     disable UNIX socket
   -t --tcp        Set TCP socket
                   ($::TCPLISTEN)
@@ -56,9 +59,6 @@ Options:
   -L --learn      learn mode: output
                   will go to STDOUT, too;
                   new keys will print data
-  -m --umask      set umask of socket
-                  three octal digity
-                  default 111
 EOF
 }
 
