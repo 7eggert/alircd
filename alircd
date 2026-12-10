@@ -16,7 +16,7 @@ use Getopt::Long qw(:config bundling);
 $::LEARN=0;
 $::SERIAL="/dev/alircd";
 $::UNIX="/var/run/lirc/lircd";
-$::TCPLISTEN = "0.0.0.0:8765";
+$::TCP = "0.0.0.0:8765";
 $::UMASK=0111;
 $::SOCKUSER = -1;
 $::SOCKGID = -1;
@@ -27,6 +27,9 @@ $::NOTCP = 0;
 @::SERIALS = ();
 @::UNIX = ();
 @::TCP = ();
+
+@::REMOTE_TCP= ();
+@::REMOTE_UNIX = ();
 
 $::LIRC_OUTPUT = undef;
 
@@ -40,26 +43,29 @@ file_prefix: Name of the file to be merged
              (an extension is automatically removed)
 
 Options:
-  -h --help       This text
-  -d --device     Add a serial device
-                  (default $::SERIAL)
-  -D --nodevice   no serial device
-  -u --unix       Set UNIX socket path
-                  (@::UNIX)
-     --sockuser   owner of the socket
-     --sockgroup  owner group of the socket
-  -m --umask      set umask of socket
-                  three octal digits
-                  default 111
-  -U --nounix     disable UNIX socket
-  -t --tcp        Set TCP socket
-                  ($::TCPLISTEN)
-                  TCP uses hosts.allow/deny
-  -T --notcp      disable TCP socket
-  -L --learn      learn mode: output
-                  will go to STDOUT, too;
-                  new keys will print data
+  -h --help        This text
+  -d --device      Add a serial device
+                   (default $::SERIAL)
+  -D --nodevice    no serial device
+  -u --unix        Set UNIX socket path
+                   (@::UNIX)
+     --sockuser    owner of the socket
+     --sockgroup   owner group of the socket
+  -m --umask       set umask of socket
+                   three octal digits
+                   default 111
+  -U --nounix      disable UNIX socket
+  -t --tcp         Set TCP socket
+                   ($::TCPLISTEN)
+                   TCP uses hosts.allow/deny
+  -T --notcp       disable TCP socket
+     --remote-tcp  repeat a lircd from elsewhere
+     --remote-unix repeat a lircd from elsewhere
+  -L --learn       learn mode: output
+                   will go to STDOUT, too;
+                   new keys will print data
 EOF
+	exit(0);
 }
 
 sub setUmask($$) {
@@ -99,17 +105,19 @@ sub pw_gid($$) {
 }
 
 GetOptions(
-        "h|help"     => \&help,
-        "d|device=s" => \@::SERIALS,
-        "D|nodevcie" => \$::NOSERIALS,
-        "u|unix=s"   => \@::UNIX,
-        "sockuser=s" => \&pw_uid,
-        "sockgroup=s"=> \&pw_gid,
-        "U|nounix"   => \$::NOUNIX,
-        "t|tcp=s"    => \$::TCPLISTEN,
-        "T|notcp"    => \$::NOTCP,
-        "L|learn"    => \$::LEARN,
-        "m|umask=s"  => \&setUmask,
+        "h|help"        => \&help,
+        "d|device=s"    => \@::SERIALS,
+        "D|nodevcie"    => \$::NOSERIALS,
+        "u|unix=s"      => \@::UNIX,
+        "sockuser=s"    => \&pw_uid,
+        "sockgroup=s"   => \&pw_gid,
+        "m|umask=s"     => \&setUmask,
+        "U|nounix"      => \$::NOUNIX,
+        "t|tcp=s"       => \$::TCPLISTEN,
+        "T|notcp"       => \$::NOTCP,
+        "remote-tcp=s"  => \@::REMOTE_TCP,
+        "remote-unix=s" => \@::REMOTE_UNIX,
+        "L|learn"       => \$::LEARN,
 ) || die;
 
 if (!@::SERIALS && !$::NOSERIALS) {
@@ -308,6 +316,10 @@ sub alirc_in($)
 my $select_in = IO::Select->new();
 my $select_in_serial = IO::Select->new();
 my $select_in_accept = IO::Select->new();
+my $select_in_remote = IO::Select->new();
+my $select_out = IO::Select->new();
+my $select_out_stream = IO::Select->new();
+my $select_out_socket = IO::Select->new();
 
 for my $serial (@::SERIALS) {
 	my $fd;
@@ -328,13 +340,38 @@ for my $serial (@::SERIALS) {
 	}
 }
 
-my $select_out = IO::Select->new();
-my $select_out_stream = IO::Select->new();
-my $select_out_socket = IO::Select->new();
 
 if ($::LEARN) {
 	$select_out->add(*STDOUT);
 	$select_out_stream->add(*STDOUT);
+}
+
+for my $r (@::REMOTE_TCP) {
+	$r =~ /^(.*?)(?:\:(\d+))$/ || die "can't parse as host:port: $r";
+	my ($host, $port) = ($1, $2 || 8765);
+	my $fd = IO::Socket->new(
+		Domain => AF_INET,
+		Proto => 'tcp',
+		PeerHost => $host,
+		PeerPort => $port);
+	if(!defined $fd) {
+		die "Can't open TCP connection to $host:$port: $@";
+		#die "Can't open TCP connection '$r': $IO::Socket::errstr";
+	}
+	$select_in->add($fd);
+	$select_in_remote->add($fd);
+}
+
+for my $r (@::REMOTE_UNIX) {
+	my $fd = IO::Socket->new(
+		Domain => AF_UNIX,
+		Peer => $r);
+	if(!defined $fd) {
+		die "Can't open socket connection '$r': $@";
+		#die "Can't open socket connection '$r': $IO::Socket::errstr";
+	}
+	$select_in->add($fd);
+	$select_in_remote->add($fd);
 }
 
 for my $sock (@::UNIX) {
@@ -364,14 +401,14 @@ for my $tcp (@::TCP) {
 	my $fd = IO::Socket->new(
 		Domain => AF_INET,
 		Proto => 'tcp',
-		LocalHost => $addr,
+		ReHost => $addr,
 		LocalPort => $port,
 		ReusePort => 1,
 		Blocking => 0,
 		Listen => 5);
 	if(!defined $fd) {
-		die "Can't open TCP socket '$::TCPLISTEN': $@";
-		#die "Can't open TCP socket '$::TCPLISTEN': $IO::Socket::errstr";
+		die "Can't open TCP socket '$tcp': $@";
+		#die "Can't open TCP socket '$tcp': $IO::Socket::errstr";
 	}
 	$select_in->add($fd);
 	$select_in_accept->add($fd);
@@ -411,7 +448,14 @@ while(1) {
 	($r, $w, $x) = IO::Select->select($select_in_serial, undef, undef, 0);
 	for my $fd (@$r) {
 		alirc_in(<$fd>);
+		goto only_one_remote;
 	}
+	($r, $w, $x) = IO::Select->select($select_in_remote, undef, undef, 0);
+	for my $fd (@$r) {
+		$::LIRC_OUTPUT = <$fd>;
+		goto only_one_remote;
+	}
+	only_one_remote:
 	($r, $w, $x) = IO::Select->select($select_in_accept, undef, $select_in_accept, 0);
 	for my $fd (@$r) {
 		my $client = $fd->accept();
