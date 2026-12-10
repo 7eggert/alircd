@@ -13,35 +13,45 @@ use Getopt::Long qw(:config bundling);
 
 #use Data::Dumper;
 
-
 $::LEARN=0;
-$::SERIAL="/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A5069RR4-if00-port0";
-$::SOCKET="/var/run/lirc/lircd";
-#$::SOCKET="/tmp/alircd";
+$::SERIAL="/dev/alircd";
+$::UNIX="/var/run/lirc/lircd";
 $::TCPLISTEN = "0.0.0.0:8765";
 $::UMASK=0111;
 $::SOCKUSER = -1;
 $::SOCKGID = -1;
+$::NOSERIALS = 0;
+$::NOUNIX = 0;
+$::NOTCP = 0;
+
+@::SERIALS = ();
+@::UNIX = ();
+@::TCP = ();
+
+$::LIRC_OUTPUT = undef;
+
 
 sub help()
 {
         print <<EOF;
-$0 [options] [source] ...
--where-
-source is either a URL or json:filename.json (previously generated)
+$0 [options] ...
 
 file_prefix: Name of the file to be merged
              (an extension is automatically removed)
 
 Options:
   -h --help       This text
+  -d --device     Add a serial device
+                  (default $::SERIAL)
+  -D --nodevice   no serial device
   -u --unix       Set UNIX socket path
-                  ($::SOCKET)
+                  (@::UNIX)
      --sockuser   owner of the socket
      --sockgroup  owner group of the socket
   -U --nounix     disable UNIX socket
   -t --tcp        Set TCP socket
                   ($::TCPLISTEN)
+                  TCP uses hosts.allow/deny
   -T --notcp      disable TCP socket
   -L --learn      learn mode: output
                   will go to STDOUT, too;
@@ -90,64 +100,30 @@ sub pw_gid($$) {
 
 GetOptions(
         "h|help"     => \&help,
-        "u|unix=s"   => \$::SOCKET,
+        "d|device=s" => \@::SERIALS,
+        "D|nodevcie" => \$::NOSERIALS,
+        "u|unix=s"   => \@::UNIX,
         "sockuser=s" => \&pw_uid,
         "sockgroup=s"=> \&pw_gid,
-        "U|nounix"   => sub{$::SOCKET = undef;},
+        "U|nounix"   => \$::NOUNIX,
         "t|tcp=s"    => \$::TCPLISTEN,
-        "T|notcp"    => sub{$::TCPLISTEN= undef;},
+        "T|notcp"    => \$::NOTCP,
         "L|learn"    => \$::LEARN,
         "m|umask=s"  => \&setUmask,
 ) || die;
 
-my $serial;
-if (!sysopen($serial, $::SERIAL, O_RDWR | O_NOCTTY)) {
-    die "Cannot open serial port: $!";
+if (!@::SERIALS && !$::NOSERIALS) {
+	push(@::SERIALS, $::SERIAL);
 }
-my $t = POSIX::Termios->new;
-$t->getattr(fileno($serial));
-$t->setispeed(115200);
-$t->setospeed(115200);
-$t->setattr(fileno($serial), TCSANOW);
 
-my ($socket, $tcp);
-if (defined $::SOCKET) {
-	$::SOCKET =~ /(^.*\/)/;
-	make_path($1);
-	unlink($::SOCKET);
-	my $oldumask = umask($::UMASK);
-	$socket = IO::Socket->new(
-		Domain => AF_UNIX,
-		Blocking => 0,
-		Listen => 5,
-		Timeout => 5,
-		Local => $::SOCKET);
-	if(!defined $socket) {
-		die "Can't open UNIX socket '$::SOCKET': $@";
-		#die "Can't open UNIX socket '$::SOCKET': $IO::Socket::errstr";
-	}
-	umask($oldumask);
-	
-	chown($::SOCKUSER, $::SOCKGID, $::SOCKET) || die "can't set user / group of $::SOCKET";
+if (!@::UNIX && !$::NOUNIX) {
+	push(@::UNIX, $::UNIX);
 }
-if (defined $::TCPLISTEN) {
-	$::TCPLISTEN =~ /^(.*):(\d+)$/ || die "can't parse as host:port: $::TCPLISTEN";
-	$tcp = IO::Socket->new(
-		Domain => AF_INET,
-		Proto => 'tcp',
-		LocalHost => $1,
-		LocalPort => $2,
-		ReusePort => 1,
-		Blocking => 0,
-		Listen => 5);
-	if(!defined $tcp) {
-		die "Can't open TCP socket '$::TCPLISTEN': $@";
-		#die "Can't open TCP socket '$::TCPLISTEN': $IO::Socket::errstr";
-}	}
 
-my @clients = ();
-# we need to ignore SIGPIPE so we can remove clients on failed write
-$SIG{PIPE} = 'IGNORE';
+if (!@::TCP && !$::NOTCP) {
+	push(@::TCP, $::TCP);
+}
+
 
 my %PulseDistanceRemotes = (
 	13 => [[ 500, 2400, 500, 1000, 1000, 500, "d-Box" ]],
@@ -281,17 +257,13 @@ sub findRemote($$$$$$$)
 
 my $lastl;
 my ($prot, $protn, $addr, $cmd, $bits, $hMark, $hSpace, $Mark1, $Space1, $Mark0, $Space0, $rep, $name, $data);
-my $supported_protocols = <$serial>;
-
-my $writeline = undef;
-
 
 sub alirc_in($)
 {
 	my $l = shift;
 	if ($l =~ /^REPEAT rep=(\d+)/) {
 		$rep = $1;
-		$writeline = sprintf("%s %2.2d %s %s\n", $data, $rep, $cmd, $name)
+		$::LIRC_OUTPUT = sprintf("%s %2.2d %s %s\n", $data, $rep, $cmd, $name)
 		if defined $data && defined $cmd && defined $name;
 		return;
 
@@ -329,45 +301,122 @@ sub alirc_in($)
 		return;
 	}
 
-	$writeline = sprintf("%s %2.2d %s %s\n", $data, $rep, $cmd, $name);
+	$::LIRC_OUTPUT = sprintf("%s %2.2d %s %s\n", $data, $rep, $cmd, $name);
 }
 
 
 my $select_in = IO::Select->new();
-$select_in->add($serial);
-$select_in->add($socket) if $socket;
-$select_in->add($tcp) if $tcp;
-my $select_out = IO::Select->new();
-$select_out->add(*STDOUT) if $::LEARN;
+my $select_in_serial = IO::Select->new();
+my $select_in_accept = IO::Select->new();
 
+for my $serial (@::SERIALS) {
+	my $fd;
+	if (!sysopen($fd, $serial, O_RDWR | O_NOCTTY)) {
+   	die "Cannot open serial port: $!";
+	}
+	my $t = POSIX::Termios->new;
+	$t->getattr(fileno($fd));
+	$t->setispeed(115200);
+	$t->setospeed(115200);
+	$t->setattr(fileno($fd), TCSANOW);
+
+	my $supported_protocols = <$fd>;
+	if	(defined $supported_protocols) {
+		print "port $serial supports $supported_protocols\n" if $::LEARN;
+		$select_in->add($fd);
+		$select_in_serial->add($fd);
+	}
+}
+
+my $select_out = IO::Select->new();
+my $select_out_stream = IO::Select->new();
+my $select_out_socket = IO::Select->new();
+
+if ($::LEARN) {
+	$select_out->add(*STDOUT);
+	$select_out_stream->add(*STDOUT);
+}
+
+for my $sock (@::UNIX) {
+	$sock =~ /(^.*\/)/;
+	make_path($1);
+	unlink($sock);
+	my $oldumask = umask($::UMASK);
+	my $fd = IO::Socket->new(
+		Domain => AF_UNIX,
+		Blocking => 0,
+		Listen => 5,
+		Timeout => 5,
+		Local => $sock);
+	if(!defined $fd) {
+		die "Can't open UNIX socket '$sock': $@";
+		#die "Can't open UNIX socket '$sock': $IO::Socket::errstr";
+	}
+	umask($oldumask);
+	chown($::SOCKUSER, $::SOCKGID, $sock) || die "can't set user / group of $::UNIX";
+	$select_in->add($fd);
+	$select_in_accept->add($fd);
+}
+
+for my $tcp (@::TCP) {
+	$tcp =~ /^(.*):(\d+)$/ || die "can't parse as host:port: $tcp";
+	my ($addr, $port) = ($1, $2);
+	my $fd = IO::Socket->new(
+		Domain => AF_INET,
+		Proto => 'tcp',
+		LocalHost => $addr,
+		LocalPort => $port,
+		ReusePort => 1,
+		Blocking => 0,
+		Listen => 5);
+	if(!defined $fd) {
+		die "Can't open TCP socket '$::TCPLISTEN': $@";
+		#die "Can't open TCP socket '$::TCPLISTEN': $IO::Socket::errstr";
+	}
+	$select_in->add($fd);
+	$select_in_accept->add($fd);
+}
+
+# we need to ignore SIGPIPE so we can remove clients on failed write
+$SIG{PIPE} = 'IGNORE';
 while(1) {
 	my ($readable, $writable, $exceptions);
-	if	(defined $writeline) {
-		($readable, $writable, $exceptions) = IO::Select->select($select_in, $select_out, $select_out);
+	if	(defined $::LIRC_OUTPUT) {
+		($readable, $writable, $exceptions) = IO::Select->select($select_in, $select_out, undef);
 	} else {
-		($readable, $writable, $exceptions) = IO::Select->select($select_in, undef, $select_out)
+		($readable, $writable, $exceptions) = IO::Select->select($select_in, undef, undef)
 	}
 
-	if (defined $writeline) {
-		for my $fh (@$writable) {
-			if (!print $fh $writeline) {
+	my ($r, $w, $x);
+	if (defined $::LIRC_OUTPUT) {
+		($r, $w, $x) = IO::Select->select(undef, $select_out_stream, $select_out_stream, 0);
+		for my $fh (@$w) {
+			if (!print $fh $::LIRC_OUTPUT) {
 				$select_out->remove($fh);
 				close($fh);
 			};
 		}
-		$writeline = undef;
+		($r, $w, $x) = IO::Select->select(undef, $select_out_socket, $select_out_socket, 0);
+		for my $fh (@$w) {
+			if (!print $fh $::LIRC_OUTPUT) {
+				$select_out->remove($fh);
+				close($fh);
+			};
+		}
+		# we give each client only one chance to read the line
+		$::LIRC_OUTPUT = undef;
 	}
 		
-	for my $fh (@$readable) {
-		if ($fh == $serial) {
-			alirc_in(<$fh>);
-		} elsif ($fh == $socket
-		|| $fh == $tcp) {
-			my $client = $fh->accept();
-			$select_out->add($client);
-		} else {
-			print($fh, $socket, "\n");
-		}
+	# we put this last so next round the line gets written to each client
+	($r, $w, $x) = IO::Select->select($select_in_serial, undef, undef, 0);
+	for my $fd (@$r) {
+		alirc_in(<$fd>);
+	}
+	($r, $w, $x) = IO::Select->select($select_in_accept, undef, $select_in_accept, 0);
+	for my $fd (@$r) {
+		my $client = $fd->accept();
+		$select_out->add($client);
+		$select_out_socket->add($client);
 	}
 }	
 
