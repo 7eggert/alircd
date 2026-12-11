@@ -10,8 +10,12 @@ use IO::Socket;
 use IO::Select;
 use File::Path qw(make_path);
 use Getopt::Long qw(:config bundling);
+use Hash::Merge qw/ merge /;
 
-#use Data::Dumper;
+use JSON;
+my $JSON = JSON->new->utf8->pretty->canonical;
+
+use Data::Dumper;
 
 $::LEARN=0;
 $::SERIAL="/dev/alircd";
@@ -30,6 +34,11 @@ $::NOTCP = 0;
 
 @::REMOTE_TCP= ();
 @::REMOTE_UNIX = ();
+
+@::REMOTEDATA = ( "/usr/lib/alircd/remotes", "/var/lib/alircd/remotes" );
+my %PulseDistanceRemotes = ();
+my %RemoteKeys = ();
+
 
 $::LIRC_OUTPUT = undef;
 
@@ -61,6 +70,11 @@ Options:
   -T --notcp       disable TCP socket
      --remote-tcp  repeat a lircd from elsewhere
      --remote-unix repeat a lircd from elsewhere
+  -r --remote-data data directory for remote JSON files
+                   (*.json)
+  -R --remote-data-clear
+                   clear list of (default) directories
+                   with remote JSON files
   -L --learn       learn mode: output
                    will go to STDOUT, too;
                    new keys will print data
@@ -117,6 +131,10 @@ GetOptions(
         "T|notcp"       => \$::NOTCP,
         "remote-tcp=s"  => \@::REMOTE_TCP,
         "remote-unix=s" => \@::REMOTE_UNIX,
+        "r|remote-data=s"
+                        => \@::REMOTEDATA,
+        "R|remote-data-clear"
+                        => sub{@::REMOTEDATA = ()},
         "L|learn"       => \$::LEARN,
 ) || die;
 
@@ -132,111 +150,41 @@ if (!@::TCP && !$::NOTCP) {
 	push(@::TCP, $::TCP);
 }
 
+sub load_JSON($) {
+	my $f = shift;
+	# maybe I'll need to do this
+	# my $fUTF = $f; $fUTF = encode("UTF-8", $fUTF) unless -f $f;
+	my $fd;
+	if (!open($fd, "<:raw", $f)) {
+		print STDERR "Can't open $f for reading: $!\n";
+		return undef;
+	}
+	my $json;
+	{
+		local $/ = undef;
+		$json = <$fd>;
+	}
+	close($fd);
+	my $ret;
+	eval { $ret = $JSON->decode($json);};
+	return $ret;
+}
 
-my %PulseDistanceRemotes = (
-	13 => [[ 500, 2400, 500, 1000, 1000, 500, "d-Box" ]],
-	14 => [[ 500, 2400, 500, 1000, 1000, 500, "d-Box_2" ]],
-	12 => [[ 500, 2400, 500, 1000, 1000, 500, "d-Box_3" ]],
-	42 => [[8900, 4400, 550, 1650,  550, 550, "Aiwa"  ]],
-);
+sub save_JSON($$) {
+	my $f = shift;
+	my $data = shift;
+	# maybe I'll need to do this
+	# my $fUTF = $f; $fUTF = encode("UTF-8", $fUTF) unless -f $f;
+	my $fd;
+	if (!open($fd, ">:raw", $f)) {
+		print STDERR "Can't open $f for writing: $!\n";
+		return undef;
+	}
+	my $json = $JSON->encode($data);
+ 	print $fd  $json;
+	close($fd);
+}
 
-my %RemoteKeys = (
-	Sony => {
-		17 => {
-			name => "Sony_CD_PLAYER",
-			 0 => "1",
-			 1 => "2",
-			 2 => "3",
-			 3 => "4",
-			 4 => "5",
-			 5 => "6",
-			 6 => "7",
-			 7 => "8",
-			 8 => "9",
-			32 => "10",
-			39 => ">10",
-			 
-			29 => "Continue",
-			31 => "PGM",
-			44 => "Repeat",
-			48 => "Previous",
-			49 => "Next",
-			50 => "Play",
-			51 => "Rewind",
-			52 => "Forward",
-			53 => "Shuffle",
-			56 => "Stop",
-			57 => "Pause",
-			95 => "Fader",
-		}
-	},
-	PulseDistance => {
-		"Aiwa" => {
-			"name" => "RC-BAR02",
-			#  foo        => [ "replacement_name", "button_cmd" ]
-			"2E917F0C079" => "Sleep",
-			"3B04FF0C079" => "Mono",
-			"2E51BF0C079" => "Clock",
-			"3F807F0C079" => "1",
-			"3F40BF0C079" => "2",
-			"3F00FF0C079" => "3",
-			"3EC13F0C079" => "4",
-			"3E817F0C079" => "5",
-			"3E41BF0C079" => "6",
-			"3E01FF0C079" => "7",
-			"3DC23F0C079" => "8",
-			"3D827F0C079" => "9",
-			"3D42BF0C079" => "0",
-			"3F807F0E078" => "Tape",
-			"3F00FF0E078" => "Tuner",
-			"3E41BF0E078" => "Phono",
-			"3EC13F0E078" => "CD",
-			"3E01FF0E078" => "Aux",
-			"3DC23F0E078" => "Video_1",
-			"3E817F0E078" => "Video_2",
-			"3C837F0E078" => "Video_3",
-			"2DD23F0E078" => "DSP",
-			"2D12FF0E078" => "GEQ",
-			"3A45BF0E078" => "T-Bass",
-			"38C73F0E078" => "BBE",
-			"3BC43F0C079" => "Down",
-			"3C03FF0C079" => "Up",
-			"2F10FF0C079" => "Set",
-			"3FC03F0E078" => "Power",
-			"3B847F0E078" => "Volume_Up",
-			"3B44BF0E078" => "Volume_Down",
-		},
-		"d-Box" => {
-			name => "d-Box",
-			"1809" => "Power_8_Up",
-			"1821" => "Home",
-			"1828" => "d-Box",
-			"1803" => "2",
-			"1805" => "4_6",
-			"1806" => "5",
-			"180A" => "9",
-			"1824" => "Blue",
-			"1818" => "Volume_Down",
-			"1830" => "Left",
-		},
-		"d-Box_2" => {
-			name => "d-Box_2",
-			"3002" => ["d-Box", "1"],
-			"3004" => ["d-Box", "3"],
-			"3008" => ["d-Box", "7"],
-			"3001" => ["d-Box", "0"],
-			"3010" => ["d-Box", "Down"],
-		},
-		"d-Box_3" => {
-			"C1A" => ["d-Box", "Red"],
-			"61E" => ["d-Box", "Green"],
-			"61B" => ["d-Box", "Yellow"],
-			"C0D" => ["d-Box", "Volume_Up"],
-			"C19" => ["d-Box", "Mute_Right"],
-			"C43" => ["d-Box", "?"],
-		},
-	},
-);
 
 
 sub findRemote($$$$$$$)
@@ -312,6 +260,25 @@ sub alirc_in($)
 	$::LIRC_OUTPUT = sprintf("%s %2.2d %s %s\n", $data, $rep, $cmd, $name);
 }
 
+### main ###
+
+{
+	my $t = {};
+
+	for my $d (@::REMOTEDATA) {
+		for my $f (<@::REMOTEDATA/*.json>) {
+			my $json = load_JSON($f);
+			if (!defined $json) {
+				die "can't parse $f: $@";
+			}
+			$t = merge($t, $json);
+		}
+	}
+	%PulseDistanceRemotes = %{$t->{"PulseDistanceRemotes"}};
+	%RemoteKeys = %{$t->{"RemoteKeys"}};;
+}
+print Data::Dumper->Dump([\%PulseDistanceRemotes], ["%PulseDistanceRemotes"]);
+die;
 
 my $select_in = IO::Select->new();
 my $select_in_serial = IO::Select->new();

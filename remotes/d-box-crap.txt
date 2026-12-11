@@ -1,0 +1,9 @@
+The d-box remote doesn't work well, but it's a good example on how
+the syntax works.
+
+The remote sends various bit length pulses (according to the arduino lib
+trying to decode it), so we need to assign different names to it.
+
+We want the buttons to still be named "d-box" so instead of assigning a key
+string, we assign [ "remote name", "key name], replacing the temporary name
+with the final name.

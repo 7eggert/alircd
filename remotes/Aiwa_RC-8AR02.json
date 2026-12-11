@@ -1,0 +1,53 @@
+{
+   "PulseDistanceRemotes" : {
+      "42" : [
+         [
+            8900,
+            4400,
+            550,
+            1650,
+            550,
+            550,
+            "Aiwa_RC-8AR02"
+         ]
+      ]
+   },
+   "RemoteKeys" : {
+      "PulseDistance" : {
+         "Aiwa_RC-8AR02" : {
+            "2D12FF0E078" : "GEQ",
+            "2DD23F0E078" : "DSP",
+            "2E51BF0C079" : "Clock",
+            "2E917F0C079" : "Sleep",
+            "2F10FF0C079" : "Set",
+            "38C73F0E078" : "BBE",
+            "3A45BF0E078" : "T-Bass",
+            "3B04FF0C079" : "Mono",
+            "3B44BF0E078" : "Volume_Down",
+            "3B847F0E078" : "Volume_Up",
+            "3BC43F0C079" : "Down",
+            "3C03FF0C079" : "Up",
+            "3C837F0E078" : "Video_3",
+            "3D42BF0C079" : "0",
+            "3D827F0C079" : "9",
+            "3DC23F0C079" : "8",
+            "3DC23F0E078" : "Video_1",
+            "3E01FF0C079" : "7",
+            "3E01FF0E078" : "Aux",
+            "3E41BF0C079" : "6",
+            "3E41BF0E078" : "Phono",
+            "3E817F0C079" : "5",
+            "3E817F0E078" : "Video_2",
+            "3EC13F0C079" : "4",
+            "3EC13F0E078" : "CD",
+            "3F00FF0C079" : "3",
+            "3F00FF0E078" : "Tuner",
+            "3F40BF0C079" : "2",
+            "3F807F0C079" : "1",
+            "3F807F0E078" : "Tape",
+            "3FC03F0E078" : "Power",
+            "name" : "RC-8AR02"
+         }
+      }
+   }
+}
