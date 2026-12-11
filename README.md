@@ -10,6 +10,7 @@ Features:
 * provide input to lircd by socket or TCP
 * multiple input and output streams
 * config files for remotes in JSON files
+* drop privileges while running
 * learning mode that prints the input from the Arduino for you to read
 
 Defaults (can be changed on command line): 
@@ -20,6 +21,9 @@ Defaults (can be changed on command line):
 * search path for remote definition:
     * /usr/lib/alircd/remotes
     * /var/lib/alircd/remotes
+* user / group to switch to when running as root
+    * user alircd
+    * group alircd
 
 How it works:
 

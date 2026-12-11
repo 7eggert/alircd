@@ -39,6 +39,8 @@ $::NOTCP = 0;
 my %PulseDistanceRemotes = ();
 my %RemoteKeys = ();
 
+$::RUNAS_UID = 'alircd';
+$::RUNAS_GID = 'alircd';
 
 $::LIRC_OUTPUT = undef;
 
@@ -78,6 +80,8 @@ Options:
   -L --learn       learn mode: output
                    will go to STDOUT, too;
                    new keys will print data
+     --user        set user / group to run as
+     --group
 EOF
 	exit(0);
 }
@@ -90,15 +94,32 @@ sub setUmask($$) {
 	$::UMASK=oct($_[1]);
 }
 
-sub pw_uid($$) {
-	my ($m, $n) = @_;
+sub get_uid($) {
+	my $n = shift;
 	if ($n =~/^-?\d+$/) {
-		$::SOCKUSER = 1 * $n;
+		return 1 * $n;
 	} ellse {
 		my $uid = getpwnam($n);
 		if (defined $uid) {
-			$::SOCKUSER = $uid;
-			return;
+			return $uid;
+		}
+	}
+	die("can't look up $n");
+}
+
+sub pw_uid($$) {
+	my ($m, $n) = @_;
+	$::SOCKUSER = get_uid($n);
+}
+
+sub get_gid($) {
+	my $n = shift;
+	if ($n =~/^-?\d+$/) {
+		return 1 * $n
+	} else {
+		my $gid = getgrnam($n);
+		if (defined $gid) {
+			return $gid;
 		}
 	}
 	die("can't look up $n");
@@ -106,16 +127,7 @@ sub pw_uid($$) {
 
 sub pw_gid($$) {
 	my ($m, $n) = @_;
-	if ($n =~/^-?\d+$/) {
-		$::SOCKGID = 1 * $n
-	} else {
-		my $gid = getgrnam($n);
-		if (defined $gid) {
-			$::SOCKGID = $gid;
-			return;
-		}
-	}
-	die("can't look up $n");
+	$::SOCKGID = get_gid($n);
 }
 
 GetOptions(
@@ -136,6 +148,8 @@ GetOptions(
         "R|remote-data-clear"
                         => sub{@::REMOTEDATA = ()},
         "L|learn"       => \$::LEARN,
+        "user"          => \$::RUNAS_UID,
+        "group"         => \$::RUNAS_GID,
 ) || die;
 
 if (!@::SERIALS && !$::NOSERIALS) {
@@ -262,6 +276,11 @@ sub alirc_in($)
 
 ### main ###
 
+if ($> == 0) {
+	$::RUNAS_UID = get_uid($::RUNAS_UID);
+	$::RUNAS_GID = get_gid($::RUNAS_GID);
+}
+
 {
 	my $t = {};
 
@@ -303,6 +322,11 @@ for my $serial (@::SERIALS) {
 		$select_in->add($fd);
 		$select_in_serial->add($fd);
 	}
+}
+
+if ($< == 0) {
+	POSIX::setgid($::RUNAS_GID) || die ("Can't set gid");
+	POSIX::setuid($::RUNAS_UID) || die ("Can't set uid");
 }
 
 
