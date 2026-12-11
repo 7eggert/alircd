@@ -277,8 +277,6 @@ sub alirc_in($)
 	%PulseDistanceRemotes = %{$t->{"PulseDistanceRemotes"}};
 	%RemoteKeys = %{$t->{"RemoteKeys"}};;
 }
-print Data::Dumper->Dump([\%PulseDistanceRemotes], ["%PulseDistanceRemotes"]);
-die;
 
 my $select_in = IO::Select->new();
 my $select_in_serial = IO::Select->new();
