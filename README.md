@@ -11,6 +11,7 @@ Features:
 * multiple input and output streams
 * config files for remotes in JSON files
 * drop privileges while running
+* daemonizing
 * learning mode that prints the input from the Arduino for you to read
 
 Defaults (can be changed on command line): 

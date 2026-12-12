@@ -41,6 +41,7 @@ my %RemoteKeys = ();
 
 $::RUNAS_UID = 'alircd';
 $::RUNAS_GID = 'alircd';
+$::DAEMONIZE = 0;
 
 $::LIRC_OUTPUT = undef;
 
@@ -82,6 +83,7 @@ Options:
                    new keys will print data
      --user        set user / group to run as
      --group
+     --daemon      run as daemon
 EOF
 	exit(0);
 }
@@ -130,6 +132,20 @@ sub pw_gid($$) {
 	$::SOCKGID = get_gid($n);
 }
 
+sub daemonize {
+	use POSIX;
+	POSIX::setsid or die "setsid: $!";
+	my $pid = fork() // die $!; #//
+	exit(0) if $pid;
+	chdir "/";
+	umask 0;
+#	for (0 .. (POSIX::sysconf (&POSIX::_SC_OPEN_MAX) || 1024))
+#		{ POSIX::close $_ }
+	open (STDIN, "</dev/null");
+	open (STDOUT, ">/dev/null");
+	open (STDERR, ">&STDOUT");
+}
+
 GetOptions(
         "h|help"        => \&help,
         "d|device=s"    => \@::SERIALS,
@@ -150,7 +166,12 @@ GetOptions(
         "L|learn"       => \$::LEARN,
         "user"          => \$::RUNAS_UID,
         "group"         => \$::RUNAS_GID,
+        "daemon"        => \$::DAEMONIZE,
 ) || die;
+
+if ($::DAEMONIZE && $::LEARN) {
+	die "Learning requires output so I can not daemonize"
+}
 
 if (!@::SERIALS && !$::NOSERIALS) {
 	push(@::SERIALS, $::SERIAL);
@@ -402,6 +423,8 @@ for my $tcp (@::TCP) {
 	$select_in->add($fd);
 	$select_in_accept->add($fd);
 }
+
+daemonize() if $::DAEMONIZE;
 
 # we need to ignore SIGPIPE so we can remove clients on failed write
 $SIG{PIPE} = 'IGNORE';
