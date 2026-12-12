@@ -442,6 +442,7 @@ while(1) {
 		for my $fh (@$w) {
 			if (!print $fh $::LIRC_OUTPUT) {
 				$select_out->remove($fh);
+				$select_out_socket->remove($fh);
 				close($fh);
 			};
 		}
@@ -449,6 +450,7 @@ while(1) {
 		for my $fh (@$w) {
 			if (!print $fh $::LIRC_OUTPUT) {
 				$select_out->remove($fh);
+				$select_out_socket->remove($fh);
 				close($fh);
 			};
 		}
